@@ -1,5 +1,5 @@
 snapshot_date,warehouse_code,sku_code,qty_physical,qty_reserved,qty_available,qty_damaged
-2026-08-01,W3,GLO-CAB-00121-BLU,11,3,8,0
+2026-08-01,W3,GLO-CAB-00121-BLU,11,3,9,0
 2026-08-01,W3,GLO-CAB-00121-GRN,11,3,8,0
 2026-08-01,W3,GLO-CAB-00121-WHT,19,4,15,0
 2026-08-01,W3,GLO-CAB-00126-GRN,19,3,16,0

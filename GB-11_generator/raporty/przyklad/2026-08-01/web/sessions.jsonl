@@ -29,3 +29,4 @@
 {"session_id":"S-2026-08-01-29","started_at":"2026-08-01T10:02:30+02:00","device":"mobile","utm_source":"social","utm_medium":"paid","utm_campaign":"SOCIAL-01","has_consent":true}
 {"session_id":"S-2026-08-01-30","started_at":"2026-08-01T15:09:00+02:00","device":"unknown","utm_source":"display","utm_medium":"cpc","utm_campaign":"REMARKETING","has_consent":true}
 {"session_id":"S-2026-08-01-31","started_at":"2026-08-01T16:07:00+02:00","device":"mobile","utm_source":"search","utm_medium":"organic","utm_campaign":null,"has_consent":true}
+{"session_id":"S-2026-08-01-QA","started_at":"2026-08-01T12:00:00+02:00","device":"mobile","utm_source":"search","utm_medium":"cpc","utm_campaign":"ERR-WEB","has_consent":true}

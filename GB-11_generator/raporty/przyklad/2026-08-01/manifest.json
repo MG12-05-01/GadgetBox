@@ -1,14 +1,14 @@
 {
   "synthetic": true,
   "generator": "GB-11",
-  "generator_version": "1.0.0",
+  "generator_version": "1.1.0",
   "seed": 20261201,
   "data_day": "2026-08-01",
   "files": [
     {
       "path": "ads/campaign_costs.csv",
-      "rows": 4,
-      "sha256": "09a6de3d4e8f129df494645a4159657f0c6956022e50fd8f1e8e4e094027a465"
+      "rows": 6,
+      "sha256": "1fa5b928e445dd033837574a60d20ac45b16651fecf5c99e065b21ca7ea6bfca"
     },
     {
       "path": "ads/campaigns.csv",
@@ -17,8 +17,8 @@
     },
     {
       "path": "ads/control_cases.csv",
-      "rows": 1,
-      "sha256": "f63e2d927d7aa92fe8eb503b5dcb9bedbb0b06eeb1636c9bb389d17a2bf87553"
+      "rows": 3,
+      "sha256": "66abe25355723a932900932717cdaaed9e3ff6ba281960b29ebf8c8d7ada5ca3"
     },
     {
       "path": "carrier/carriers.csv",
@@ -26,19 +26,24 @@
       "sha256": "69dfd4512baeb16a814ff8136b57ba6022d010a4189c97115f6ff875db852133"
     },
     {
+      "path": "carrier/control_cases.csv",
+      "rows": 1,
+      "sha256": "503e53c28ca6f3dca0b9beb33bec46a3bbac7d52b67443925ce0cd0107c4b182"
+    },
+    {
       "path": "carrier/shipment_status.jsonl",
-      "rows": 0,
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      "rows": 1,
+      "sha256": "0c0b3f9912dddbe0196c173103e08a648495df67c52355803dae66398acfd6c6"
     },
     {
       "path": "erp/control_cases.csv",
-      "rows": 2,
-      "sha256": "3fb0b0ef92dfd35cf92a420041ddc984e834f44c82f44be217c1c97b18a9cf6c"
+      "rows": 6,
+      "sha256": "472336c746074a993883b434826edba3d73f10ed295d27abe60bb35e9e3639f9"
     },
     {
       "path": "erp/goods_receipts.csv",
-      "rows": 272,
-      "sha256": "2228eeb3b351fdce9e064fbde430a81cbfbfb01bd49269a858530acfe391f5cb"
+      "rows": 273,
+      "sha256": "cc9580b5eda4e44c272d246aa6597f6529a63ea59bb63bc22b9462459dac8b63"
     },
     {
       "path": "erp/stock_W1.csv",
@@ -48,12 +53,12 @@
     {
       "path": "erp/stock_W2.csv",
       "rows": 281,
-      "sha256": "d4815267ed1cb558f45e0f6b4cc5c66603c56510fa646d6cf1b97563640320a9"
+      "sha256": "3bec5ea157029d9efcc40cb4852eaad1b74ea0f44edb7cb4bb5226e90907b57e"
     },
     {
       "path": "erp/stock_W3.csv",
       "rows": 281,
-      "sha256": "ca2c2674710b12c547edede488d496f32a04dd35b2eb73c28c1db58c6fb769de"
+      "sha256": "3df743b05f2d6a2e7633a5a97d65f19f4f16ae304f470eebd1220aa520fd3b74"
     },
     {
       "path": "erp/warehouses.csv",
@@ -67,18 +72,18 @@
     },
     {
       "path": "web/control_cases.csv",
-      "rows": 1,
-      "sha256": "eaa2d10c44b2a2ed96cf7c7017eb467c374f3e4bb92036d21664504ecf8a0e39"
+      "rows": 4,
+      "sha256": "002e05eb733e7c903fd431ed9b7db1d575b36849f5a529785334b339d0981014"
     },
     {
       "path": "web/events.jsonl",
-      "rows": 165,
-      "sha256": "a253cf930fb80256e84207c016864a2825b0dd97bbb46223edd82db2fbbbf772"
+      "rows": 168,
+      "sha256": "8d656dc1d2a54bf2a7c6b0d2eb5c58d516023d4f17a90c884c9d8203c9c38ebf"
     },
     {
       "path": "web/sessions.jsonl",
-      "rows": 31,
-      "sha256": "d6b7d1ab5c87735fccf738015b39f53c2db8aed398f55e45aa8400a1e68cc518"
+      "rows": 32,
+      "sha256": "57ed96f0c30b9ffa865614d9c24373134577cb1efbcec78ca05e5e58b536929b"
     }
   ]
 }

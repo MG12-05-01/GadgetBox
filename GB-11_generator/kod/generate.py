@@ -1,4 +1,5 @@
 """GB-11. Generacja dziennych dostaw. Wyniki powstają w nowym katalogu."""
+
 import argparse
 import csv
 import json
@@ -7,8 +8,22 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from common import (CAMPS, CARRIERS, CODES, SCHEMA, VERSION, WH, ZONE,
-                    Input, dates, money, require, save, sha)
+from common import (
+    CAMPS,
+    CARRIERS,
+    CODES,
+    SCHEMA,
+    VERSION,
+    WH,
+    ZONE,
+    Input,
+    dates,
+    money,
+    require,
+    save,
+    sha,
+)
+from parcels import plan
 
 
 def fields(path):
@@ -39,7 +54,7 @@ def web(day, src, active, files, rng, minimum):
     base = datetime.fromisoformat(day + "T00:00:00").replace(tzinfo=ZONE)
 
     def visit(order=None, items=None, consent=True, organic=False):
-        sid = f"S-{day}-{len(visits)+1}"
+        sid = f"S-{day}-{len(visits) + 1}"
         number = order["order_number"] if order else None
         codes = [it[2] for it in items] if order else rng.sample(offers, rng.randint(1, 3))
         steps = [("session_start", None)]
@@ -62,18 +77,38 @@ def web(day, src, active, files, rng, minimum):
         else:
             end = base.replace(hour=rng.randrange(6, 24), minute=rng.randrange(60))
         utc = end.astimezone(timezone.utc)
-        times = [max(base.astimezone(timezone.utc), utc - timedelta(seconds=30*i))
-                 .astimezone(ZONE).isoformat() for i in reversed(range(len(steps)))]
-        visits.append((sid, times[0], rng.choice(["desktop", "mobile", "mobile", "tablet", "unknown"]),
-                       source, medium, campaign, consent))
+        times = [
+            max(base.astimezone(timezone.utc), utc - timedelta(seconds=30 * i)).astimezone(ZONE).isoformat()
+            for i in reversed(range(len(steps)))
+        ]
+        visits.append(
+            (
+                sid,
+                times[0],
+                rng.choice(["desktop", "mobile", "mobile", "tablet", "unknown"]),
+                source,
+                medium,
+                campaign,
+                consent,
+            )
+        )
         cart = None
         for i, ((kind, offer), stamp) in enumerate(zip(steps, times)):
             if kind == "add_to_cart" and not cart:
                 cart = "C-" + sid
                 carts.append((cart, sid, stamp, sum(t[3] for t in items) if order else 1, number))
-            events.append((f"E-{sid}-{i}", sid, kind, stamp, offer,
-                           cart if kind in ("checkout", "add_to_cart") else None,
-                           number if kind == "purchase" else None, consent))
+            events.append(
+                (
+                    f"E-{sid}-{i}",
+                    sid,
+                    kind,
+                    stamp,
+                    offer,
+                    cart if kind in ("checkout", "add_to_cart") else None,
+                    number if kind == "purchase" else None,
+                    consent,
+                )
+            )
 
     visit(consent=False)
     for i, (order, items) in enumerate(src.purchases[day]):
@@ -88,13 +123,21 @@ def web(day, src, active, files, rng, minimum):
         events.append(("ERR-E-STATUS", ref[0], "invalid_status", ref[1], None, None, None, True))
 
 
-def logistics(day, src, files, replies, rng):
+def logistics(day, src, files, replies, rng, parcels):
     used = Counter()
-    for i, (order, items) in enumerate(src.dispatch[day], 1):
-        pid = f"P-{day}-{i}"
-        wh, carrier = order["dispatch_warehouse"], rng.choice(CARRIERS)
-        files["erp/shipments.csv"].append((pid, order["channel_code"], order["order_number"],
-                                           wh, carrier, order["delivery_method"], ""))
+    for pid, order, items, wh in parcels:
+        carrier = order.get("carrier") or rng.choice(CARRIERS)
+        files["erp/shipments.csv"].append(
+            (
+                pid,
+                order["channel_code"],
+                order["order_number"],
+                wh,
+                carrier,
+                order["delivery_method"],
+                order.get("split_reason", ""),
+            )
+        )
         for line, sku, _, qty in items:
             files["erp/shipment_lines.csv"].append((pid, line, qty))
             for part, mult in src.bundles.get(sku, [(sku, 1)]):
@@ -105,21 +148,33 @@ def logistics(day, src, files, replies, rng):
         sent, done = order["shipped_at"], order["delivered_at"] or None
         for stamp in dict.fromkeys([sent, done] if done else [sent]):
             final = stamp == done
-            replies[stamp[:10]].append((pid, carrier, stamp, sent, done if final else None,
-                                        order["promised_delivery_on"], order["region_teryt"],
-                                        money(rng.randint(650, 2200)) if final else None))
+            replies[stamp[:10]].append(
+                (
+                    pid,
+                    carrier,
+                    stamp,
+                    sent,
+                    done if final else None,
+                    order["promised_delivery_on"],
+                    order["region_teryt"],
+                    (order.get("cost") or money(rng.randint(650, 2200))) if final else None,
+                )
+            )
     files["carrier/shipment_status.jsonl"] = replies.pop(day, [])
     return used
+
+
+def receipt_price(previous, old, target):
+    return 2 * target - old if previous > 0 else target
 
 
 class Stock:
     def __init__(self, src, seed):
         self.src, self.qty, self.prices = src, Counter(), {}
         self.opening = Counter()
-        route = random.Random(seed + 11)
-        for day in sorted(src.dispatch):
-            for order, items in src.dispatch[day]:
-                wh = order["dispatch_warehouse"] = route.choice(WH)
+        self.plan = plan(src, seed)
+        for parcels in self.plan.values():
+            for _, _, items, wh in parcels:
                 for _, sku, _, n in items:
                     for part, mult in src.bundles.get(sku, [(sku, 1)]):
                         if part in src.missing:
@@ -134,18 +189,22 @@ class Stock:
 
     def snapshot(self, day, active, files, used, rng):
         receipts = files["erp/goods_receipts.csv"]
-        for sku in active:
+        # Wydanie już zamówionego towaru może nastąpić po wycofaniu z katalogu.
+        extra = sorted({sku for _, sku in used} - set(active))
+        for sku in active + extra:
             target = self.changes[day].get(sku)
             previous = sum(self.qty[w, sku] for w in WH)
             if target is not None:
                 # q_in = q_old daje średnią (koszt stary + koszt nowej dostawy) / 2.
                 amount = previous or (10 if sku == "SKU-A" else rng.randint(18, 60))
-                price = 2 * target - self.prices.get(sku, target)
+                price = receipt_price(previous, self.prices.get(sku, target), target)
                 require(price > 0, "Nieosiągalny koszt " + sku)
                 self.prices[sku] = target
                 w = WH[0]
                 self.qty[w, sku] += amount
-                rid = "PZ-1015-A" if sku == "SKU-A" and day == "2026-10-15" else f"PZ-{day}-{len(receipts)+1}"
+                rid = (
+                    "PZ-1015-A" if sku == "SKU-A" and day == "2026-10-15" else f"PZ-{day}-{len(receipts) + 1}"
+                )
                 receipts.append((rid, w, sku, day, amount, money(price), "true"))
                 if not previous and sku != "SKU-A":
                     # Rozdział otwarcia pomiędzy magazyny.
@@ -163,43 +222,143 @@ class Stock:
                 if n and self.qty[w, sku] < n and sku in self.prices:
                     q = n + 15
                     self.qty[w, sku] += q
-                    receipts.append((f"PZ-{day}-{len(receipts)+1}", w, sku, day, q,
-                                     money(self.prices[sku]), "true"))
+                    receipts.append(
+                        (f"PZ-{day}-{len(receipts) + 1}", w, sku, day, q, money(self.prices[sku]), "true")
+                    )
                 self.qty[w, sku] -= n
                 require(self.qty[w, sku] >= 0, "Niedobór: " + sku)
+        if not active:
+            return
+        if day == self.src.start:
+            # Przesunięcie przed obliczeniem dostępności zestawów.
+            self.qty[WH[1], self.zero] += self.qty[WH[0], self.zero]
+            self.qty[WH[0], self.zero] = 0
         for wh in WH:
             rows = files[f"erp/stock_{wh}.csv"]
             for sku in active:
                 if day == self.src.start and wh == WH[0] and sku == self.absent:
                     continue
                 if sku in self.src.bundles:
-                    q = min(self.qty[wh, p] // n for p,n in self.src.bundles[sku])
+                    q = min(self.qty[wh, p] // n for p, n in self.src.bundles[sku])
                 else:
                     q = self.qty[wh, sku]
-                if day == self.src.start and wh == WH[0] and sku == self.zero:
-                    self.qty[WH[1], sku] += q
-                    q = 0
-                    self.qty[wh, sku] = 0
                 reserved = rng.randint(0, min(4, q))
-                damaged = int(q > reserved and rng.random() < .02)
-                rows.append((day, wh, sku, q, reserved, q-reserved-damaged, damaged))
+                damaged = int(q > reserved and rng.random() < 0.02)
+                rows.append((day, wh, sku, q, reserved, q - reserved - damaged, damaged))
 
 
-def controls(day, stock, files):
-    wh = WH[0]
-    costs = files["ads/campaign_costs.csv"]
-    costs.append((day, CAMPS[1][0], "999.99"))
-    receipts = files["erp/goods_receipts.csv"]
-    receipts.append(("ERR-PZ-FLAG", wh, receipts[0][2], day, 1, "10.00", "invalid"))
-    cases = [
-        ("erp", f"stock_{wh}.csv", f"{day}|{wh}|{stock.absent}", "B-05", "Brak aktywnego SKU, nie zero"),
-        ("ads", "campaign_costs.csv", f"{day}|{CAMPS[1][0]}", "T-04", "Konflikt kwoty, odrzucić oba rekordy"),
-        ("web", "events.jsonl", "ERR-E-STATUS", "T-05", "Niepoprawny typ zdarzenia invalid_status"),
-        ("erp", "goods_receipts.csv", "ERR-PZ-FLAG", "T-02", "Niepoprawny status kompletności kosztu")
-    ]
-    for row in cases:
-        files[row[0] + "/control_cases.csv"].append(row)
-    return cases
+def controls(day, stock, files, cases):
+    def mark(source, name, key, code, description):
+        row = (source, name, key, code, description)
+        files[source + "/control_cases.csv"].append(row)
+        cases.append(row)
+
+    done = {r[3] for r in cases}
+    if day == stock.src.start:
+        wh = WH[0]
+        mark("erp", f"stock_{wh}.csv", f"{day}|{wh}|{stock.absent}", "B-05", "Brak aktywnego SKU, nie zero")
+        for w, code in [(WH[1], "B-09"), (WH[2], "RZ-06")]:
+            rows = files[f"erp/stock_{w}.csv"]
+            d, _, sku, q, res, avail, damaged = rows[0]
+            if code == "B-09":
+                res, avail, damaged = q + 1, -1, 0
+                action = "Rezerwacja ponad stan, odrzucić rekord"
+            else:
+                avail += 1
+                action = "Niespójna dostępność, liczyć z pól składowych"
+            rows[0] = (d, w, sku, q, res, avail, damaged)
+            mark("erp", f"stock_{w}.csv", f"{day}|{w}|{sku}", code, action)
+
+        costs = files["ads/campaign_costs.csv"]
+        costs.extend([(day, CAMPS[1][0], "999.99"), costs[2], (day, "ERR-CAMP", "1.00")])
+        mark("ads", "campaign_costs.csv", day + "|" + CAMPS[1][0], "T-04", "Konflikt kwoty, odrzucić oba")
+        mark("ads", "campaign_costs.csv", day + "|" + CAMPS[2][0], "RZ-08", "Identyczne kopie, w core jedna")
+        mark("ads", "campaign_costs.csv", day + "|ERR-CAMP", "B-14", "Kampania poza słownikiem, odrzucić")
+
+        receipts = files["erp/goods_receipts.csv"]
+        rid, w, sku, *rest = receipts[0]
+        receipts[0] = (rid, w, sku, *rest[:-1], "false")
+        receipts.extend(
+            [
+                ("ERR-PZ-FLAG", w, sku, day, 1, "10.00", "invalid"),
+                ("ERR-PZ-QTY", w, sku, day, "", "10.00", "true"),
+            ]
+        )
+        mark("erp", "goods_receipts.csv", rid, "RZ-09", "Koszt niepełny, przyjąć z flagą false, bez marży")
+        mark("erp", "goods_receipts.csv", "ERR-PZ-FLAG", "T-02", "Błędny typ flagi, odrzucić")
+        mark("erp", "goods_receipts.csv", "ERR-PZ-QTY", "T-03", "Brak wymaganej ilości, odrzucić")
+
+        sid = "S-" + day + "-QA"
+        at = datetime.fromisoformat(day + "T12:00:00").replace(tzinfo=ZONE).isoformat()
+        files["web/sessions.jsonl"].append((sid, at, "mobile", "search", "cpc", "ERR-WEB", True))
+        files["web/events.jsonl"].extend(
+            [
+                ("E-" + sid + "-0", sid, "session_start", at, None, None, None, True),
+                ("E-" + sid + "-1", sid, "product_view", at, "ERR-OFFER", None, None, True),
+                ("ERR-E-SESSION", "ERR-SESSION", "session_start", at, None, None, None, True),
+            ]
+        )
+        mark("web", "events.jsonl", "ERR-E-STATUS", "T-05", "Nieznany typ zdarzenia, odrzucić")
+        mark("web", "events.jsonl", "ERR-E-SESSION", "B-13", "Brak sesji zdarzenia, odrzucić")
+        mark("web", "sessions.jsonl", sid, "RZ-03", "Nieznana kampania, klucz -1")
+        mark("web", "events.jsonl", "E-" + sid + "-1", "RZ-01", "Nieznana oferta, zachować kod i klucz -1")
+        files["carrier/shipment_status.jsonl"].append(
+            ("ERR-PARCEL", CARRIERS[0], at, at, None, day, "12", None)
+        )
+        mark("carrier", "shipment_status.jsonl", "ERR-PARCEL|" + at, "B-15", "Brak paczki WMS, odrzucić")
+
+    if "B-04" not in done and files.get("erp/shipments.csv"):
+        # Dodatkowa, odrzucana pozycja nie może zmienić fizycznego wydania.
+        row = next(r for r in files["erp/shipments.csv"] if r[0].startswith("P-"))
+        files["erp/shipments.csv"].append(("ERR-P-QTY", *row[1:]))
+        line = next(r[1] for r in files["erp/shipment_lines.csv"] if r[0] == row[0])
+        files["erp/shipment_lines.csv"].append(("ERR-P-QTY", line, 1))
+        mark(
+            "erp",
+            "shipment_lines.csv",
+            f"ERR-P-QTY|{line}",
+            "B-04",
+            "Jedna sztuka ponad zamówienie, odrzucić",
+        )
+
+    for i, row in enumerate(files["carrier/shipment_status.jsonl"]):
+        if {"B-08", "RZ-05"} <= done:
+            break
+        pid, carrier, stamp, sent, delivered, *rest = row
+        if not delivered or not pid.startswith("P-") or pid.endswith("-1"):
+            continue
+        if "B-08" not in done:
+            delivered = (datetime.fromisoformat(sent) - timedelta(seconds=1)).isoformat()
+            code, message = "B-08", "Doręczenie przed nadaniem, odrzucić odpowiedź"
+        else:
+            carrier = CARRIERS[(CARRIERS.index(carrier) + 1) % len(CARRIERS)]
+            code, message = "RZ-05", "Inny przewoźnik w API, wygrywa WMS"
+        files["carrier/shipment_status.jsonl"][i] = (pid, carrier, stamp, sent, delivered, *rest)
+        mark("carrier", "shipment_status.jsonl", pid + "|" + stamp, code, message)
+        done.add(code)
+
+
+def negative_files(out, src, seed):
+    for code in ("T-01", "T-06", "T-07"):
+        folder = out / "testy_negatywne" / code / src.start
+        path = folder / "ads/campaign_costs.csv"
+        path.parent.mkdir(parents=True)
+        body = "cost_date,campaign_code,cost_net_pln"
+        if code == "T-01":
+            body = "cost_date,campaign_code"
+        path.write_text(body + "\n", encoding="utf-8", newline="\n")
+        entry = dict(path="ads/campaign_costs.csv", rows=0, sha256="0" * 64 if code == "T-06" else sha(path))
+        save(
+            folder / "manifest.json",
+            dict(
+                synthetic=code != "T-07",
+                generator="GB-11",
+                generator_version=VERSION,
+                seed=seed,
+                data_day=src.start,
+                files=[entry],
+            ),
+        )
 
 
 def generate(src, out, seed, minimum):
@@ -211,17 +370,21 @@ def generate(src, out, seed, minimum):
     for day in dates(src.start, src.tail):
         files = defaultdict(list)
         if day == src.start:
-            for group, key in (("erp","warehouses"), ("ads","campaigns"), ("carrier","carriers")):
+            for group, key in (("erp", "warehouses"), ("ads", "campaigns"), ("carrier", "carriers")):
                 files[f"{group}/{key}.csv"] = CODES[key]
-        used = logistics(day, src, files, replies, rng)
+        used = logistics(day, src, files, replies, rng, stock.plan[day])
         if day <= src.end:
             active = src.catalog(day)
-            web(day, src, active, files, rng, (minimum + len(src.days)-1) // len(src.days))
-            files["ads/campaign_costs.csv"] = [(day, c[0], "0.00" if day == src.start and not j
-                                              else money(rng.randint(1500, 25000))) for j,c in enumerate(CAMPS)]
+            web(day, src, active, files, rng, (minimum + len(src.days) - 1) // len(src.days))
+            files["ads/campaign_costs.csv"] = [
+                (day, c[0], "0.00" if day == src.start and not j else money(rng.randint(1500, 25000)))
+                for j, c in enumerate(CAMPS)
+            ]
             stock.snapshot(day, active, files, used, rng)
-            if day == src.start:
-                cases = controls(day, stock, files)
+        elif used:
+            # Po końcu historii bez migawki, ale z wydaniem i uzupełnieniem zapasu.
+            stock.snapshot(day, [], files, used, rng)
+        controls(day, stock, files, cases)
         folder = out / "dostawy" / day
         manifest = []
         for name, rows in sorted(files.items()):
@@ -231,12 +394,33 @@ def generate(src, out, seed, minimum):
             write_file(path, rows)
             manifest.append(dict(path=name, rows=len(rows), sha256=sha(path)))
         if manifest:
-            save(folder / "manifest.json", dict(synthetic=True, generator="GB-11", generator_version=VERSION,
-                 seed=seed, data_day=day, files=manifest))
+            save(
+                folder / "manifest.json",
+                dict(
+                    synthetic=True,
+                    generator="GB-11",
+                    generator_version=VERSION,
+                    seed=seed,
+                    data_day=day,
+                    files=manifest,
+                ),
+            )
+    negative_files(out, src, seed)
     write_file(out / "control_cases.csv", cases)
-    save(out / "parametry.json", dict(seed=seed, minimum=minimum, version=VERSION,
-         start=src.start, end=src.end, input_hashes=src.fingerprints, gb10=src.version,
-         zero=[src.start, WH[0], stock.zero], absent=[src.start, WH[0], stock.absent]))
+    save(
+        out / "parametry.json",
+        dict(
+            seed=seed,
+            minimum=minimum,
+            version=VERSION,
+            start=src.start,
+            end=src.end,
+            input_hashes=src.fingerprints,
+            gb10=src.version,
+            zero=[src.start, WH[0], stock.zero],
+            absent=[src.start, WH[0], stock.absent],
+        ),
+    )
 
 
 if __name__ == "__main__":
