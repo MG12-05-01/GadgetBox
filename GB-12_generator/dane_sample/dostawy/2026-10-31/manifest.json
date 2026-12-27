@@ -1,7 +1,7 @@
 {
   "synthetic": true,
   "generator": "GB-12",
-  "generator_version": "1.0.0",
+  "generator_version": "1.0.1",
   "seed": 20261201,
   "data_day": "2026-10-31",
   "files": [
@@ -18,7 +18,7 @@
     {
       "path": "rma/case_lines.csv",
       "rows": 130,
-      "sha256": "3b3555fb4311b0f199d3d6723e6aed22739c82a18225c890d95cdabe448786bd"
+      "sha256": "96cec782127901d5b375c76a753bdb24739c79d1c45109d3355bc761c26c6fed"
     },
     {
       "path": "rma/case_status_history.csv",
