@@ -5,7 +5,7 @@ from datetime import date, datetime
 from dataclasses import dataclass
 
 _CODE = re.compile(r"[A-Za-z0-9_/\-]{1,40}")
-_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?[+-]\d{2}:\d{2}")
+_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?[+-](?:0[0-9]|1[0-5]):[0-5][0-9]", re.ASCII)
 
 
 def valid(value, kind):
@@ -69,9 +69,22 @@ def _key(spec, row, number):
     return f"row:{number}"
 
 
+def _typed(value, kind):
+    if kind == "int":
+        return int(value)
+    if kind == "date":
+        return date.fromisoformat(value)
+    if kind == "time":
+        # Aware datetime compares instants, including across midnight.
+        return datetime.fromisoformat(value)
+    return value
+
+
 def validate(spec, header, rows):
     accepted, rejected, candidates = [], [], []
-    groups = defaultdict(list)
+    groups = defaultdict(set)
+    kinds = {field.name: field.kind for field in spec.fields}
+    payload = [i for i, name in enumerate(header) if name not in spec.keys]
     for number, values in enumerate(rows, 1):
         row = dict(zip(header, values))
         key = _key(spec, row, number)
@@ -95,15 +108,14 @@ def validate(spec, header, rows):
                 order = {"T-02": 0, "T-05": 1, "T-03": 2}
                 error = min(errors, key=lambda e: order[e[0]])
         # Konflikty identyfikujemy wśród wszystkich rekordów z poprawnym kluczem.
-        key_fields = [f for f in spec.fields if f.name in spec.keys]
         natural = None
-        if len(values) == len(header) and all(
-            row.get(f.name) and valid(row[f.name], f.kind) for f in key_fields
-        ):
-            natural = tuple(row[k] for k in spec.keys)
-            groups[natural].append(tuple(row.get(n, "") for n in spec.headers))
+        if all(row.get(k) and valid(row[k], kinds[k]) for k in spec.keys):
+            natural = tuple(_typed(row[k], kinds[k]) for k in spec.keys)
+            # Bez utraty nadmiarowych pól ani utożsamiania braku kolumny z pustą.
+            content = tuple(values[i] for i in payload if i < len(values))
+            groups[natural].add((len(values), content, tuple(values[len(header):])))
         candidates.append((number, key, natural, row, error))
-    conflicts = {k for k, entries in groups.items() if len(set(entries)) > 1}
+    conflicts = {k for k, entries in groups.items() if len(entries) > 1}
     for number, key, natural, row, error in candidates:
         if natural in conflicts:
             error = ("T-04", "Konflikt treści dla klucza naturalnego w tym samym pliku.")

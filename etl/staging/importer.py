@@ -24,7 +24,7 @@ def connect():
 def _runs(conn, sources):
     with conn.transaction():
         return {source: conn.execute(
-            "INSERT INTO staging.load_run (source_system) VALUES (%s) RETURNING run_id",
+            "INSERT INTO staging.load_run (source_system, importer) VALUES (%s, 'GB-14') RETURNING run_id",
             (source,)).fetchone()[0] for source in sorted(sources)}
 
 
@@ -55,14 +55,45 @@ def _copy(conn, spec, file_id, run, accepted):
             copy.write_row((file_id, number, run, *values))
 
 
+def _recover(conn):
+    # Wywoływane wyłącznie pod sesyjną blokadą LOCK, na połączeniu autocommit.
+    # Aktywny importer trzyma LOCK od _runs aż do zakończenia transakcji.
+    return sorted(r[0] for r in conn.execute(
+        """UPDATE staging.load_run SET status='failed', finished_at=clock_timestamp()
+        WHERE status='running' AND importer='GB-14' RETURNING run_id"""))
+
+
+def _occurrences(conn, delivery_id, delivery, report):
+    records = conn.execute(
+        """SELECT o.file_name, o.manifest_rows, o.skipped, o.run_id, o.load_file_id,
+                  f.file_hash, f.file_name, f.data_date, f.run_id, r.source_system
+        FROM staging.load_file_occurrence o
+        JOIN staging.load_file f USING(load_file_id)
+        JOIN staging.load_run r ON r.run_id=o.run_id
+        WHERE o.delivery_id=%s ORDER BY o.file_name COLLATE "C" """, (delivery_id,)).fetchall()
+    # Nie rekonstruujemy dat ani liczności dawnych pominięć sprzed migracji 012.
+    if not records:
+        report.update(completeness_requires_review=True, occurrence_state="legacy_unknown")
+        return
+    if [(r[0], r[1], r[5]) for r in records] != [(i.relative, i.count, i.digest) for i in delivery.files]:
+        raise RuntimeError("Rejestr wystąpień nie odpowiada manifestowi.")
+    report.update(completeness_requires_review=any(r[2] for r in records),
+                  occurrence_state="recorded",
+                  original_run_ids={r[9]: r[3] for r in records},
+                  original_skips=[dict(file=r[0], manifest_rows=r[1], run_id=r[3],
+                                       previous_file_id=r[4], previous_file=r[6],
+                                       previous_day=str(r[7]), previous_run_id=r[8])
+                                  for r in records if r[2]])
+
+
 def _counts(conn, counts):
     for (run, table), figures in sorted(counts.items()):
         if figures[0] != figures[1] + figures[2]:
             raise RuntimeError("Niezgodne liczności przed zatwierdzeniem.")
         conn.execute(
             """INSERT INTO staging.load_count
-            (run_id, step, table_name, rows_read, rows_accepted, rows_rejected)
-            VALUES (%s,'import',%s,%s,%s,%s)""",
+            (run_id, step, table_name, rows_read, rows_accepted, rows_rejected, files_skipped, rows_skipped)
+            VALUES (%s,'import',%s,%s,%s,%s,%s,%s)""",
             (run, table, *figures),
         )
 
@@ -95,8 +126,11 @@ def import_delivery(conn, directory, *, _fail_after_files=None):
               "started_at": datetime.now(timezone.utc).isoformat(),
               "files": [], "counts": []}
     runs = {}
+    if not conn.autocommit or conn.info.transaction_status != 0:
+        raise RuntimeError("Wymagane osobne połączenie autocommit poza transakcją.")
     conn.execute("SELECT pg_advisory_lock(%s)", (LOCK,))
     try:
+        report["recovered_run_ids"] = _recover(conn)
         try:
             delivery = inspect_delivery(directory)
         except DeliveryError as exc:
@@ -113,9 +147,10 @@ def import_delivery(conn, directory, *, _fail_after_files=None):
                 raise RuntimeError("Manifest istnieje, lecz jego przebieg nie jest succeeded.")
             report.update(status="skipped_manifest", delivery_id=previous[0],
                           previous_run_id=previous[1], run_ids={})
+            _occurrences(conn, previous[0], delivery, report)
             return report
         runs = _runs(conn, {f.spec.source for f in delivery.files})
-        counts = defaultdict(lambda: [0, 0, 0])
+        counts = defaultdict(lambda: [0, 0, 0, 0, 0])
         try:
             with conn.transaction():
                 recheck_manifest(delivery)
@@ -132,7 +167,7 @@ def import_delivery(conn, directory, *, _fail_after_files=None):
                     # Kontrola bajtów i liczności także dla pomijanego pliku.
                     header, rows = read_csv(item)
                     existing = conn.execute(
-                        """SELECT f.load_file_id, f.file_name, f.data_date, f.run_id, r.status
+                        """SELECT f.load_file_id, f.file_name, f.data_date, f.run_id, r.status, f.row_count
                         FROM staging.load_file f JOIN staging.load_run r ON r.run_id=f.run_id
                         WHERE f.source_system=%s AND f.file_hash=%s""",
                         (spec.source, item.digest)).fetchone()
@@ -141,13 +176,16 @@ def import_delivery(conn, directory, *, _fail_after_files=None):
                     if existing:
                         if existing[4] != "succeeded" and existing[3] != run:
                             raise RuntimeError("Plik z niezatwierdzonego przebiegu.")
-                        info.update(status="skipped_file", previous_file_id=existing[0],
+                        if existing[5] != item.count:
+                            raise RuntimeError("Liczność poprzedniego pliku nie odpowiada manifestowi.")
+                        file_id = existing[0]
+                        total[3] += 1
+                        total[4] += item.count
+                        info.update(rows_skipped=item.count, status="skipped_file", previous_file_id=existing[0],
                                     previous_file=existing[1], previous_day=str(existing[2]),
                                     previous_run_id=existing[3],
                                     different_occurrence=(
                                         existing[1] != item.relative or existing[2] != delivery.day))
-                        if info["different_occurrence"]:
-                            report["completeness_requires_review"] = True
                     else:
                         result = validate(spec, header, rows)
                         file_id = conn.execute(
@@ -175,20 +213,30 @@ def import_delivery(conn, directory, *, _fail_after_files=None):
                         info.update(status="loaded", load_file_id=file_id,
                                     rows_read=figures[0], rows_accepted=figures[1],
                                     rows_rejected=figures[2])
+                    conn.execute(
+                        """INSERT INTO staging.load_file_occurrence
+                        (delivery_id,file_name,run_id,table_name,load_file_id,manifest_rows,skipped)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                        (delivery_id, item.relative, run, spec.table, file_id, item.count, bool(existing)))
                     report["files"].append(info)
                     if _fail_after_files == index:
                         raise RuntimeError("Kontrolowana awaria testowa.")
                 recheck_manifest(delivery)
                 _counts(conn, counts)
+                _occurrences(conn, delivery_id, delivery, report)
+                if report["occurrence_state"] != "recorded":
+                    raise RuntimeError("Brak wystąpień dostawy.")
                 _finish(conn, runs, "succeeded")
             report.update(status="succeeded", delivery_id=delivery_id, run_ids=runs,
                           counts=[{"run_id": run, "table": table,
                                    "rows_read": figures[0], "rows_accepted": figures[1],
-                                   "rows_rejected": figures[2]}
+                                   "rows_rejected": figures[2], "files_skipped": figures[3],
+                                   "rows_skipped": figures[4], "rows_observed": figures[0] + figures[4]}
                                   for (run, table), figures in sorted(counts.items())])
             return report
         except Exception as exc:
-            report.pop("completeness_requires_review", None)
+            for field in ("completeness_requires_review", "occurrence_state", "original_skips", "original_run_ids"):
+                report.pop(field, None)
             return _failed(conn, runs, exc, report)
     finally:
         conn.execute("SELECT pg_advisory_unlock(%s)", (LOCK,))
