@@ -1,4 +1,4 @@
-# GB-12 v1.0.0 – generator RMA i planu sprzedaży GadgetBox
+# GB-12 v1.0.1 – generator RMA i planu sprzedaży GadgetBox
 
 Generator tworzy syntetyczne dane zwrotów, reklamacji i korekt płatności (źródło `rma`) oraz plan sprzedaży netto (źródło `plan`). Dane są zgodne z [kontraktem źródeł GB-09](../../docs/data-model/05-kontrakty-zrodel.md) (etap 5, sekcje 7 i 8). Wejściem są dane GB-10: sprawy wskazują prawdziwe pozycje sprzedaży, a numery seryjne te same sztuki, które wysyła GB-11. Dane są fikcyjne (e-maile w domenie `example.test`, telefony `+48 000 …`).
 
@@ -54,7 +54,7 @@ Plan: 129 wierszy w wersjach `budzet-2024` (grudzień 2024), `budzet-2025`, `bud
 - **Źródła spraw.** Korekty płatności (anulowanie po opłaceniu) i reklamacje zakończone wymianą powstają 1:1 z plików przekazania GB-10 (`GB-12_sprawy_do_wygenerowania.csv`), z tymi samymi numerami RMA, pozycjami i kwotami. Pozostałe sprawy to losowe odstąpienia (ok. 4% zamówień, zgłoszenie 1–14 dni po doręczeniu) i reklamacje (ok. 1,6%, zgłoszenie do 2 lat po doręczeniu) z doręczonych pozycji sprzedaży.
 - **Częściowy zwrot.** Przy pozycji z kilkoma sztukami klient zwraca część albo całość. Wszystkie zwroty pieniędzy jednej pozycji obejmują najwyżej sprzedaną ilość, a każda sztuka z numerem seryjnym dostaje zwrot najwyżej raz.
 - **Kwota.** Kontrakt pozwala wpisać `correction_net_pln` tylko przy korekcie płatności. Przy zwrocie sztuk kwotę liczy transformacja z wartości netto pozycji (etap 4: wartość pozycji × ilość zwrotu / ilość, zaokrąglenie narastające). Dlatego pliki RMA nie mają kwoty zwrotu, a oczekiwana kwota każdej pozycji jest w `przeglad/sledzenie_spraw.csv`. Zgodnie z kartą przyjmujemy pełny zwrot kwoty za towar. Przelewów refundacji nie generujemy (FR-OBS-05, Won't).
-- **Numery seryjne.** Mają je smartwatche, słuchawki, głośniki i powerbanki (podkategorie SMW-01, SMW-04, SLU-01–04, GLO-01–04, LAD-03, ta sama lista co w GB-11). Kable i drobne akcesoria są bez numeru. Numer powstaje według reguły GB-11: `SN-<paczka>-<pozycja>-<sztuka>`, gdzie paczka to `P-<dzień wysyłki>-<kolejność zamówienia w dniu>` z pliku `GB-11_zamowienia_do_paczek.csv`. Pozycja z numerem ma zawsze 1 sztukę.
+- **Numery seryjne.** Mają je smartwatche, słuchawki, głośniki i powerbanki (podkategorie SMW-01, SMW-04, SLU-01–04, GLO-01–04, LAD-03, ta sama lista co w GB-11). Kable i drobne akcesoria są bez numeru. Numer powstaje według reguły GB-11: `SN-<paczka>-<pozycja>-<sztuka>`, gdzie paczka to `P-<dzień wysyłki>-<kolejność zamówienia w dniu>` z pliku `GB-11_zamowienia_do_paczek.csv`. Wyjątek to zamówienia przykładowe SKL-000123 i SKL-000125, które GB-11 v1.1.0 dzieli na stałe paczki P1–P4 (stała `REFERENCE_PARCELS`, wzorzec `parcels.py` w GB-11). Pozycja z numerem ma zawsze 1 sztukę.
 - **Przyczyny (FR-OBS-06).** Każda pozycja ma kod przyczyny zgłoszonej i zweryfikowanej w kodach kanału (np. sklep `WADA`, marketplace `DEFECTIVE`). `reason_codes.csv` mapuje je na wspólny słownik z flagą jakości. Przy odrzuconej reklamacji przyczyna zweryfikowana to „nie stwierdzono wady”.
 - **Statusy (FR-OBS-07).** Sprawa przechodzi przez `reported → received → in_verification → decided → closed`. Korekta płatności ma `reported → decided → closed` w dniu anulowania. Status `decided` jest w dniu `decided_on`, a decyzja może wypaść w innym miesiącu niż weryfikacja (FR-08).
 - **Horyzont.** Nic nie wychodzi poza ostatnią dostawę GB-10. Sprawy w toku na koniec okresu mają puste rozstrzygnięcie i `fulfilment_method = none`.
@@ -88,7 +88,7 @@ Każdą sprawę można prześledzić do pierwotnej pozycji: `rma/cases.csv` (kan
 
 ## Walidacja i testy
 
-`verify_gb12.py` (37 kontroli) sprawdza manifesty, kolumny i typy, klucze, reguły B-02, B-03, B-06, B-10, B-11, RZ-04 i RZ-08. Porównuje wykryte błędy z `control_cases.csv`, a poza nimi dane muszą być czyste. Sprawdza też:
+`verify_gb12.py` (37 kontroli, 38 z opcją `--gb11`) sprawdza manifesty, kolumny i typy, klucze, reguły B-02, B-03, B-06, B-10, B-11, RZ-04 i RZ-08. Porównuje wykryte błędy z `control_cases.csv`, a poza nimi dane muszą być czyste. Sprawdza też:
 
 - powiązanie z pozycjami i ilościami GB-10 oraz limit zwrotów,
 - odtworzenie spraw z przekazania GB-10 1:1 i reklamację dla każdego zamówienia wymiany (B-07),
@@ -98,4 +98,11 @@ Każdą sprawę można prześledzić do pierwotnej pozycji: `rma/cases.csv` (kan
 
 `test_gb12.py` sprawdza dane czyste, powtarzalność, niezależność planu przy innych danych GB-10 i krótki okres oraz 16 mutacji. Wśród nich są błędne powiązanie, ilość ponad sprzedaną, nieznane rozstrzygnięcie, cudzy numer seryjny, brak reklamacji dla wymiany, zmieniona kwota planu, ziarno `null` i usunięte dane osobowe. CI uruchamia to przy każdym pull requeście (workflow „GB-12 Generator”).
 
-Wyniki: `../raporty/raport_walidacji_full.md` (37/37), `../raporty/raport_walidacji_sample.md` (37/37), `../raporty/wynik_testow.txt` (4/4, 16/16 mutacji). Numery seryjne sprawdzone na przykładowej dostawie GB-11 z 2026-10-15: 97/97 zgodnych.
+Osobne zadanie CI generuje próbkę GB-11 i sprawdza, czy każdy numer seryjny z RMA istnieje w `erp/item_units.csv`. Zmiana numeracji paczek w GB-11 zostanie więc od razu wykryta.
+
+Wyniki: `../raporty/raport_walidacji_full.md` (38/38), `../raporty/raport_walidacji_sample.md` (38/38), `../raporty/wynik_testow.txt` (4/4, 16/16 mutacji). Oba raporty obejmują porównanie z kompletem dostaw GB-11 v1.1.0.
+
+## Historia zmian
+
+- **1.0.1:** numery seryjne spraw 3001 i 3002 dostosowane do podziału zamówień przykładowych na paczki w GB-11 v1.1.0; walidator z `--gb11` sprawdza wszystkie numery, a nie tylko dni obecne w danych. Pozostałe dane RMA i plan bez zmian.
+- **1.0.0:** pierwsza wersja.
