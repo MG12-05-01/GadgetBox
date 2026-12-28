@@ -31,7 +31,7 @@ import sys
 from collections import defaultdict
 from zoneinfo import ZoneInfo
 
-GENERATOR_VERSION = "1.0.0"
+GENERATOR_VERSION = "1.0.1"
 DEFAULT_SEED = 20261201
 TZ = ZoneInfo("Europe/Warsaw")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -40,6 +40,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Ta sama lista co w GB-11 (slowniki.json, serial_categories), więc numery wskazują te same sztuki.
 SERIAL_CATEGORIES = {"SMW-01", "SMW-04", "LAD-03", "SLU-01", "SLU-02", "SLU-03", "SLU-04",
                      "GLO-01", "GLO-02", "GLO-03", "GLO-04"}
+
+# Zamówienia przykładowe, które GB-11 (parcels.py, REFERENCE) dzieli na stałe paczki P1-P4:
+# {(kanał, zamówienie): [(paczka, {pozycja: ilość})]}. Zgodność z GB-11 sprawdza CI (verify_gb12.py --gb11).
+REFERENCE_PARCELS = {("SHOP", "SKL-000123"): [("P1", {1: 2}), ("P2", {2: 1})],
+                     ("SHOP", "SKL-000125"): [("P3", {1: 1}), ("P4", {1: 1, 2: 1})]}
 
 CASES = ["case_number", "channel_code", "order_number", "case_type", "source_type_code", "reported_at",
          "contact_name", "contact_email", "contact_phone", "description"]
@@ -199,6 +204,15 @@ class GB10:
             day = first["shipped_at"][:10]
             per_day[day] += 1
             pid = f"P-{day}-{per_day[day]}"
+            if key in REFERENCE_PARCELS:       # zamówienie zajmuje miejsce w kolejności dnia, ale ma stałe paczki
+                parts = REFERENCE_PARCELS[key]
+                for r in rows:
+                    ln = int(r["line_no"])
+                    if sum(q.get(ln, 0) for _, q in parts) != int(r["quantity"]):
+                        raise SystemExit(f"{key[1]}: podział na paczki niezgodny z ilością pozycji {ln}")
+                    if r["sku_code"] in self.serial_skus:
+                        out[(*key, ln)] = [f"SN-{p}-{ln}-{u}" for p, q in parts for u in range(1, q.get(ln, 0) + 1)]
+                continue
             for r in rows:
                 if r["sku_code"] in self.serial_skus:
                     out[(*key, int(r["line_no"]))] = [f"SN-{pid}-{r['line_no']}-{u}" for u in range(1, int(r["quantity"]) + 1)]

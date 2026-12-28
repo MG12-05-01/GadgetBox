@@ -10,7 +10,7 @@ i korekty z przekazania), numery seryjne wg reguły GB-11, przyrosty, historię 
 w pliku śledzenia oraz plan (wersje, okres, niezależność od sprzedaży).
 
 Użycie:
-    python verify_gb12.py --gb10 <katalog GB-10> --out <katalog GB-12> [--gb11 <katalog dostawy GB-11>] [--raport plik.md]
+    python verify_gb12.py --gb10 <katalog GB-10> --out <katalog GB-12> [--gb11 <katalog dostaw GB-11>] [--raport plik.md]
 Kod wyjścia 0 = wszystkie kontrole zaliczone.
 """
 import argparse
@@ -380,12 +380,11 @@ def run(gb10, out, gb11=None, plan_config=None):
                     for r in read_csv(os.path.join(root, n))[1]:
                         if r["shipment_id"] in ship:
                             units.add((*ship[r["shipment_id"]], int(r["line_no"]), r["serial_number"]))
-        known_days = {u[3][5:15] for u in units}
-        miss = [(num, l["line_no"]) for (ch, num), ls in lines_by_case.items() for l in ls if l["serial_number"]
-                and l["serial_number"][5:15] in known_days
-                and (ch, case_of[ch, num]["order_number"], int(l["order_line_no"]), l["serial_number"]) not in units]
-        rep.add("Numery seryjne", "numery z dni wysyłki obecnych w dostawach GB-11 istnieją w erp/item_units.csv dla tej samej pozycji zamówienia",
-                not miss and units, f"sztuk GB-11: {len(units)}, braki: {miss[:3]}")
+        with_sn = [(ch, num, l) for (ch, num), ls in lines_by_case.items() for l in ls if l["serial_number"]]
+        miss = [(num, l["line_no"], l["serial_number"]) for ch, num, l in with_sn
+                if (ch, case_of[ch, num]["order_number"], int(l["order_line_no"]), l["serial_number"]) not in units]
+        rep.add("Numery seryjne", "każdy numer seryjny z RMA istnieje w erp/item_units.csv GB-11 dla tej samej pozycji zamówienia (komplet dostaw GB-11)",
+                not miss and units, f"sztuk GB-11: {len(units)}, sprawdzonych pozycji RMA: {len(with_sn)}, braki: {len(miss)} {miss[:3]}")
 
     # przekazanie GB-10 -> GB-12 (1:1) i zamówienia wymian
     ho = defaultdict(list)
